@@ -861,6 +861,127 @@ mod tests {
         }
     }
 
+    /// A leaf produced by the C++ negative-test prover. Its circuit witness is
+    /// honest for the host's deterministic topic nonce, and the anchored
+    /// offset is built from that nonce point. Its precommitment and Schnorr
+    /// proof name a different point, which is the one this relation hashes
+    /// into the leaf binding and hands to the response sum.
+    const SPLIT_LEAF: &[u8] = include_bytes!("../tests/vectors/certificate_split_leaf_v1.bin");
+    const SPLIT_LEAF_SHA256: &str =
+        "f943d83535ccb0dd69ddd3192e24f7cff17fc50d91b89da3258d440b1d08468e";
+
+    struct SplitLeaf {
+        witness: CertificateMemberLeafWitness,
+        deterministic_nonce: [u8; 33],
+        substitute_nonce: [u8; 33],
+        relation_record: [u8; 32],
+    }
+
+    fn split_leaf() -> SplitLeaf {
+        use crate::certificate_native_witness::parse_certificate_reduction;
+        use crate::certificate_nonce_proof::CertificateNonceProofWitnessV4;
+
+        assert_eq!(SPLIT_LEAF.len(), 2_345);
+        let digest: [u8; 32] = Sha256::digest(SPLIT_LEAF).into();
+        assert_eq!(digest, decode_hex::<32>(SPLIT_LEAF_SHA256));
+        let mut offset = 0;
+        let mut take = |length: usize| {
+            let bytes = &SPLIT_LEAF[offset..offset + length];
+            offset += length;
+            bytes
+        };
+        assert_eq!(take(16), b"Purify/CertSplt1");
+        let response_ordinal = u64::from_be_bytes(take(8).try_into().expect("ordinal"));
+        let member_ordinal = u32::from_be_bytes(take(4).try_into().expect("member"));
+        let authorization_digest: [u8; 32] = take(32).try_into().expect("authorization");
+        let host: [u8; 96] = take(96).try_into().expect("host");
+        let topic: [u8; 32] = take(32).try_into().expect("topic");
+        let constants = CertificateLeafParentConstantsWitness {
+            circuit_binding_digest: take(32).try_into().expect("binding"),
+            coefficient_commitment: SecpEncodedPointWitness::parse(
+                take(33).try_into().expect("coefficient commitment"),
+            )
+            .expect("coefficient commitment point"),
+            anchored_offset: SecpEncodedPointWitness::parse(
+                take(33).try_into().expect("anchored offset"),
+            )
+            .expect("anchored offset point"),
+        };
+        let circuit_precommitment =
+            SecpScalarWitness::from_bytes_be(take(32).try_into().expect("precommitment"));
+        let deterministic_nonce: [u8; 33] = take(33).try_into().expect("nonce");
+        let nonce_proof = CertificateNonceProofWitnessV4::parse(
+            take(CERTIFICATE_NONCE_PROOF_BYTES)
+                .try_into()
+                .expect("nonce proof"),
+        )
+        .expect("split nonce proof parses");
+        let reduction = parse_certificate_reduction(take(890).try_into().expect("reduction"))
+            .expect("split reduction parses");
+        let relation_record: [u8; 32] = take(32).try_into().expect("record");
+        assert_eq!(offset, SPLIT_LEAF.len());
+
+        // The native replay recomputes the precommitment from the proof's own
+        // public commitment and requires it to match. It accepts: nothing in
+        // the transcript ties that commitment to the anchored offset.
+        let transcript = nonce_proof
+            .transcript(constants, circuit_precommitment)
+            .expect("split transcript replays under the deterministic constants");
+        let substitute_nonce = transcript.public_commitments[0].encoded;
+        SplitLeaf {
+            witness: CertificateMemberLeafWitness {
+                response_ordinal,
+                member_ordinal,
+                authorization_digest,
+                host,
+                host_signing_key: parse_host_signing_key(host).expect("host signing key"),
+                topic,
+                circuit_precommitment,
+                circuit_binding_digest: constants.circuit_binding_digest,
+                expected_record_digest: relation_record,
+                transcript,
+                reduction,
+            },
+            deterministic_nonce,
+            substitute_nonce,
+            relation_record,
+        }
+    }
+
+    #[test]
+    fn split_leaf_vector_replays_with_a_substitute_nonce() {
+        let split = split_leaf();
+        assert_ne!(split.substitute_nonce, split.deterministic_nonce);
+    }
+
+    /// The leaf relation alone accepts the split leaf and outputs the
+    /// substitute nonce for the response sum. Rejection therefore has to come
+    /// from the compact verifier recomputing the leaf binding, which the C++
+    /// certificate tests check against this same vector and record.
+    #[test]
+    fn leaf_relation_accepts_a_split_nonce_leaf() {
+        let worker = thread::Builder::new()
+            .name("certificate-split-leaf".to_owned())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let split = split_leaf();
+                let shape = direct_step_relation_shape::<1, _>(&LeafShapeStep {
+                    witness: split.witness.clone(),
+                })
+                .expect("certificate member relation shape");
+                let checked = check_leaf(&split.witness, shape.auxiliary());
+                assert_eq!(checked.unsatisfied, None);
+                assert_eq!(checked.constraints, shape.constraints());
+                assert_eq!(checked.nonce_point, split.substitute_nonce);
+                assert_ne!(checked.nonce_point, split.deterministic_nonce);
+                assert_eq!(checked.record_digest, split.relation_record);
+            })
+            .expect("certificate split leaf worker");
+        if let Err(payload) = worker.join() {
+            panic::resume_unwind(payload);
+        }
+    }
+
     fn run_real_member_leaf_harness() {
         assert_eq!(ACCEPTED_JOINED_WITNESS.len(), 13_782);
         let fixture_digest: [u8; 32] = Sha256::digest(ACCEPTED_JOINED_WITNESS).into();

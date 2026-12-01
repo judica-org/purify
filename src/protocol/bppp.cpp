@@ -27,6 +27,9 @@
 #include "algebraic_circuit_proof.hpp"
 #include "bppp_internal.hpp"
 #include "bulletproof_internal.hpp"
+#if defined(PURIFY_INTERNAL_TEST_SUPPORT)
+#include "circuit_proof_test_support.hpp"
+#endif
 #include "exact_point_proof.hpp"
 #include "purify/secp_bridge.h"
 #include "secure_cleanup.hpp"
@@ -3094,6 +3097,17 @@ reconstruct_circuit_zk_norm_arg_publication_v4_impl(
       std::move(precommitment.digest), std::move(proof)};
 }
 
+/**
+ * Public points and discrete logs that a negative test substitutes for the
+ * circuit's own in the precommitment and the public-commitment Schnorr proof.
+ * The norm relation keeps the circuit's points. No production caller sets it,
+ * and a build without the test suite refuses it.
+ */
+struct SplitTranscriptCommitmentsV4 {
+  std::span<const PointBytes> points;
+  std::span<const FieldElement> discrete_logs;
+};
+
 Result<candidate::CircuitZkNormArgPublicationV4>
 prove_circuit_zk_norm_arg_v4_impl(
     const NativeBulletproofCircuit &circuit,
@@ -3102,7 +3116,8 @@ prove_circuit_zk_norm_arg_v4_impl(
     std::span<const PointBytes> public_commitments,
     purify_secp_context *secp_context,
     std::span<const unsigned char> statement_binding,
-    bool externalize_commitments, ExperimentalCircuitBackend *cache) {
+    bool externalize_commitments, ExperimentalCircuitBackend *cache,
+    const SplitTranscriptCommitmentsV4 *split = nullptr) {
   PURIFY_RETURN_IF_ERROR(
       validate_circuit_proof_v4_inputs(circuit, public_commitments,
                                        secp_context,
@@ -3125,6 +3140,28 @@ prove_circuit_zk_norm_arg_v4_impl(
                                     assignment.commitments, secp_context),
         "prove_circuit_zk_norm_arg_v4:public_values");
   }
+  if (split != nullptr) {
+#if defined(PURIFY_INTERNAL_TEST_SUPPORT)
+    if (!externalize_commitments ||
+        split->points.size() != public_commitments.size()) {
+      return unexpected_error(ErrorCode::SizeMismatch,
+                              "prove_circuit_zk_norm_arg_v4:split_shape");
+    }
+    PURIFY_RETURN_IF_ERROR(
+        validate_public_commitments(split->points, split->discrete_logs,
+                                    secp_context),
+        "prove_circuit_zk_norm_arg_v4:split_values");
+#else
+    return unexpected_error(ErrorCode::InternalMismatch,
+                            "prove_circuit_zk_norm_arg_v4:split_unsupported");
+#endif
+  }
+  const std::span<const PointBytes> transcript_commitments =
+      split != nullptr ? split->points : public_commitments;
+  const std::span<const FieldElement> transcript_discrete_logs =
+      split != nullptr
+          ? split->discrete_logs
+          : std::span<const FieldElement>(assignment.commitments);
 
   PURIFY_ASSIGN_OR_RETURN(
       const auto &binding_digest,
@@ -3230,7 +3267,7 @@ prove_circuit_zk_norm_arg_v4_impl(
     PURIFY_ASSIGN_OR_RETURN(
         const auto precommitment,
         candidate::derive_circuit_precommitment_v4(
-            shape, binding_digest, public_commitments, *raw_commitment,
+            shape, binding_digest, transcript_commitments, *raw_commitment,
             secp_context),
         "prove_circuit_zk_norm_arg_v4:precommitment");
     const candidate::TranscriptDigest raw_generator_digest =
@@ -3284,12 +3321,12 @@ prove_circuit_zk_norm_arg_v4_impl(
     if (externalize_commitments) {
       PURIFY_ASSIGN_OR_RETURN(
           const auto &batched,
-          batch_public_commitments_with_eta(public_commitments, eta.scalar,
-                                            secp_context),
+          batch_public_commitments_with_eta(transcript_commitments,
+                                            eta.scalar, secp_context),
           "prove_circuit_zk_norm_arg_v4:batch_public");
       const ScalarBytes nonce_binding = precommitment.digest.bytes();
       auto dlog = prove_public_commitment_dlog_v4(
-          batched, assignment.commitments, nonce_binding,
+          batched, transcript_discrete_logs, nonce_binding,
           secret_prover_seed, secp_context,
           [&](const std::array<unsigned char, 32> &nonce)
               -> Result<FieldElement> {
@@ -3526,12 +3563,28 @@ candidate::prepare_circuit_zk_norm_arg_v4_impl(
     std::span<const PointBytes> public_commitments,
     purify_secp_context *secp_context,
     std::span<const unsigned char> statement_binding,
-    bool externalize_commitments, ExperimentalCircuitBackend *cache) {
+    bool externalize_commitments, ExperimentalCircuitBackend *cache,
+    const std::span<const PointBytes> *split_relation_commitments) {
   PURIFY_RETURN_IF_ERROR(
       validate_circuit_proof_v4_inputs(circuit, public_commitments,
                                        secp_context,
                                        externalize_commitments),
       "prepare_circuit_zk_norm_arg_v4:inputs");
+  if (split_relation_commitments != nullptr) {
+#if defined(PURIFY_INTERNAL_TEST_SUPPORT)
+    PURIFY_RETURN_IF_ERROR(
+        validate_circuit_proof_v4_inputs(circuit, *split_relation_commitments,
+                                         secp_context,
+                                         externalize_commitments),
+        "prepare_circuit_zk_norm_arg_v4:split_inputs");
+#else
+    return unexpected_error(ErrorCode::InternalMismatch,
+                            "prepare_circuit_zk_norm_arg_v4:split_unsupported");
+#endif
+  }
+  const std::span<const PointBytes> relation_commitments =
+      split_relation_commitments != nullptr ? *split_relation_commitments
+                                            : public_commitments;
   if (publication.proof.norm_proof.empty()) {
     return unexpected_error(ErrorCode::EmptyInput,
                             "prepare_circuit_zk_norm_arg_v4:proof");
@@ -3583,7 +3636,7 @@ candidate::prepare_circuit_zk_norm_arg_v4_impl(
   PURIFY_ASSIGN_OR_RETURN(
       const auto &anchored_commitment,
       anchor_zk_a_commitment(publication.proof.raw_commitment, *public_data,
-                             public_commitments, secp_context),
+                             relation_commitments, secp_context),
       "prepare_circuit_zk_norm_arg_v4:anchored_commitment");
   if (is_identity_point_v4(anchored_commitment)) {
     return std::optional<candidate::PreparedCircuitZkNormArgV4>{};
@@ -3796,6 +3849,42 @@ candidate::prove_circuit_zk_norm_arg_v4_with_public_commitments(
       circuit, assignment, secret_prover_seed, public_commitments,
       secp_context, statement_binding, true, cache);
 }
+
+#if defined(PURIFY_INTERNAL_TEST_SUPPORT)
+Result<candidate::CircuitZkNormArgPublicationV4>
+candidate::test_support::
+    prove_circuit_zk_norm_arg_v4_with_split_public_commitments(
+        const NativeBulletproofCircuit &circuit,
+        const BulletproofAssignmentData &assignment,
+        const ScalarBytes &secret_prover_seed,
+        std::span<const PointBytes> relation_commitments,
+        std::span<const PointBytes> transcript_commitments,
+        std::span<const FieldElement> transcript_discrete_logs,
+        purify_secp_context *secp_context,
+        std::span<const unsigned char> statement_binding,
+        ExperimentalCircuitBackend *cache) {
+  const SplitTranscriptCommitmentsV4 split{transcript_commitments,
+                                           transcript_discrete_logs};
+  return prove_circuit_zk_norm_arg_v4_impl(
+      circuit, assignment, secret_prover_seed, relation_commitments,
+      secp_context, statement_binding, true, cache, &split);
+}
+
+Result<std::optional<candidate::PreparedCircuitZkNormArgV4>>
+candidate::test_support::
+    prepare_circuit_zk_norm_arg_v4_with_split_public_commitments(
+        const NativeBulletproofCircuit &circuit,
+        const CircuitZkNormArgPublicationV4 &publication,
+        std::span<const PointBytes> relation_commitments,
+        std::span<const PointBytes> transcript_commitments,
+        purify_secp_context *secp_context,
+        std::span<const unsigned char> statement_binding,
+        ExperimentalCircuitBackend *cache) {
+  return prepare_circuit_zk_norm_arg_v4_impl(
+      circuit, publication, transcript_commitments, secp_context,
+      statement_binding, true, cache, &relation_commitments);
+}
+#endif
 
 Result<std::optional<candidate::PreparedCircuitZkNormArgV4>>
 candidate::prepare_circuit_zk_norm_arg_v4(

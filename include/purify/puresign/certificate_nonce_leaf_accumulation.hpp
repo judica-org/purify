@@ -26,16 +26,39 @@ struct CertificateNonceLeafParentConstants {
         const CertificateNonceLeafParentConstants&) = default;
 };
 
-/** Public material that identifies one certificate nonce leaf. */
+/**
+ * Public material that identifies one certificate nonce leaf.
+ *
+ * The descriptor does not carry the leaf binding. The verifier recomputes it
+ * with `certificate_nonce_leaf_binding()` from these four fields, the host and
+ * the topic, so the precommitment and nonce point it derives constants from
+ * are the ones the parent relation hashed into its own leaf binding.
+ */
 struct CertificateNoncePublicLeafDescriptor {
     bppp::ScalarBytes circuit_precommitment{};
     bppp::PointBytes nonce_point{};
-    bppp::accumulation::Digest leaf_binding{};
+    /** Digest of the canonical V4 child proof bytes. */
+    bppp::accumulation::Digest proof_digest{};
+    /** Prepared-norm binding scalar of the child proof, big-endian. */
+    bppp::ScalarBytes prepared_binding{};
 
     friend bool operator==(
         const CertificateNoncePublicLeafDescriptor&,
         const CertificateNoncePublicLeafDescriptor&) = default;
 };
+
+/**
+ * Leaf binding for one certificate nonce leaf: the typed hash of the Purify
+ * nonce host, topic, child proof digest, circuit precommitment, nonce point
+ * and prepared-norm binding.
+ *
+ * This is the value a prepared leaf reports as `binding_digest()` and the
+ * value the parent relation hashes into each member record. It authenticates
+ * nothing by itself; it is only as trustworthy as its inputs.
+ */
+[[nodiscard]] bppp::accumulation::Digest certificate_nonce_leaf_binding(
+    const PublicKey& host, std::span<const unsigned char> topic,
+    const CertificateNoncePublicLeafDescriptor& descriptor);
 
 /** One outer-authenticated certificate nonce proof pending reduction. */
 class PreparedCertificateNonceLeaf {
@@ -87,7 +110,8 @@ public:
     public_descriptor() const noexcept
     {
         return {
-            circuit_precommitment_, nonce_point_, binding_digest_};
+            circuit_precommitment_, nonce_point_, proof_digest_,
+            norm_.prepared_binding().to_bytes_be()};
     }
 
     [[nodiscard]] const bppp::accumulation::AlgebraicPreparedNorm& norm()
@@ -176,8 +200,9 @@ public:
      *
      * The precommitment must be a canonical nonzero scalar and the nonce
      * point must be a finite canonical compressed point. This path does not
-     * authenticate either value; the parent relation and public certificate
-     * manifest must bind both to the accepted leaf.
+     * authenticate either value. The caller must hash both into the member
+     * record through `certificate_nonce_leaf_binding()`, which is what ties
+     * them to the leaf the parent relation accepted.
      */
     [[nodiscard]] Result<CertificateNonceLeafParentConstants>
     derive_parent_constants_from_public_data(

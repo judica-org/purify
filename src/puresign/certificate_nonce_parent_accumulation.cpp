@@ -158,14 +158,6 @@ Status validate_recursive_public_response(
             "certificate_nonce_recursive:public_response_members");
     }
 
-    std::set<bppp::accumulation::Digest> unique_leaf_bindings;
-    for (const auto& leaf : leaves) {
-        if (!unique_leaf_bindings.insert(leaf.leaf_binding).second) {
-            return unexpected_error(
-                ErrorCode::BindingMismatch,
-                "certificate_nonce_recursive:public_response_leaf");
-        }
-    }
     return validate_recursive_member_frame(
         response.authorization(), 0);
 }
@@ -218,9 +210,12 @@ recursive_member_digest_from_public_descriptor(
             host, cache, descriptor.circuit_precommitment,
             descriptor.nonce_point, secp_context),
         "certificate_nonce_recursive:public_member_constants");
+    // The relation hashes its own precommitment and nonce point into the
+    // leaf binding. Recomputing that binding from the descriptor forces both
+    // to equal the values the constants above were derived from.
     return recursive_member_digest_from_derived_constants(
         authorization, member_ordinal, host, topic, constants,
-        descriptor.leaf_binding);
+        certificate_nonce_leaf_binding(host, cache.topic, descriptor));
 }
 
 Result<std::vector<bppp::accumulation::Digest>>
@@ -239,6 +234,20 @@ recursive_response_step_digests_from_validated(
     PURIFY_ASSIGN_OR_RETURN(
         const auto cache, TopicProofCache::build(topic),
         "certificate_nonce_recursive:public_response_cache");
+
+    std::set<bppp::accumulation::Digest> unique_leaf_bindings;
+    for (std::size_t member_index = 0;
+         member_index < hosts.size(); ++member_index) {
+        if (!unique_leaf_bindings
+                 .insert(certificate_nonce_leaf_binding(
+                     hosts[member_index], cache.topic,
+                     leaves[member_index]))
+                 .second) {
+            return unexpected_error(
+                ErrorCode::BindingMismatch,
+                "certificate_nonce_recursive:public_response_leaf");
+        }
+    }
 
     std::vector<bppp::accumulation::Digest> step_digests;
     step_digests.reserve(hosts.size());

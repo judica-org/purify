@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "../src/protocol/algebraic_circuit_accumulation.hpp"
+#include "../src/protocol/circuit_proof_test_support.hpp"
 #include "purify.hpp"
 #include "test_harness.hpp"
 
@@ -279,13 +281,20 @@ struct DecodedQualifiedResponse {
     std::vector<Point> roster_keys;
     std::vector<std::array<unsigned char, 32>> coefficients;
     std::vector<PublicKey> hosts;
+    // Each descriptor's prepared binding is not part of the pinned
+    // statement. QualifiedPublicResponse::create fills it in from the
+    // member's proof.
     std::vector<CertificateNoncePublicLeafDescriptor> leaves;
+    std::vector<purify::bppp::accumulation::Digest> leaf_bindings;
+    std::vector<NonceProof> proofs;
 };
 
 class QualifiedPublicResponse {
 public:
     static Result<std::unique_ptr<QualifiedPublicResponse>>
-    create(DecodedQualifiedResponse decoded, purify_secp_context* secp_context)
+    create(DecodedQualifiedResponse decoded,
+           const CertificateNonceParentAccumulator& accumulator,
+           purify_secp_context* secp_context)
     {
         auto result = std::unique_ptr<QualifiedPublicResponse>(
             new QualifiedPublicResponse(std::move(decoded)));
@@ -341,6 +350,9 @@ public:
                 *result->response_, secp_context),
             "certificate_parent_test:qualified_authorization");
         result->authorization_.emplace(std::move(authorization));
+        PURIFY_RETURN_IF_ERROR(
+            result->bind_leaves_to_proofs(accumulator, secp_context),
+            "certificate_parent_test:qualified_leaves");
         return result;
     }
 
@@ -360,6 +372,56 @@ private:
     explicit QualifiedPublicResponse(DecodedQualifiedResponse decoded)
         : decoded_(std::move(decoded))
     {}
+
+    // Prepare each pinned member proof and require that it reproduces the
+    // pinned statement: the same precommitment, nonce point and proof
+    // digest, and a recomputed leaf binding equal to the one the statement
+    // recorded before descriptors stopped carrying it.
+    purify::Status bind_leaves_to_proofs(
+        const CertificateNonceParentAccumulator& accumulator,
+        purify_secp_context* secp_context)
+    {
+        if (decoded_.proofs.size() != decoded_.leaves.size() ||
+            decoded_.leaf_bindings.size() != decoded_.leaves.size() ||
+            decoded_.hosts.size() != decoded_.leaves.size()) {
+            return purify::unexpected_error(
+                purify::ErrorCode::SizeMismatch,
+                "certificate_parent_test:qualified_leaf_count");
+        }
+        PURIFY_ASSIGN_OR_RETURN(
+            const auto topic,
+            purify::accountable::nonce_evaluation_input(
+                *context_, secp_context),
+            "certificate_parent_test:qualified_topic");
+        PURIFY_ASSIGN_OR_RETURN(
+            const auto cache,
+            purify::puresign_plusplus::TopicProofCache::build(topic),
+            "certificate_parent_test:qualified_topic_cache");
+        for (std::size_t index = 0; index < decoded_.leaves.size(); ++index) {
+            PURIFY_ASSIGN_OR_RETURN(
+                const auto prepared,
+                accumulator.leaves().prepare(
+                    decoded_.hosts[index], cache, decoded_.proofs[index],
+                    secp_context),
+                "certificate_parent_test:qualified_prepared_leaf");
+            const auto descriptor = prepared.public_descriptor();
+            auto& pinned = decoded_.leaves[index];
+            if (descriptor.circuit_precommitment !=
+                    pinned.circuit_precommitment ||
+                descriptor.nonce_point != pinned.nonce_point ||
+                descriptor.proof_digest != pinned.proof_digest ||
+                prepared.binding_digest() != decoded_.leaf_bindings[index] ||
+                purify::puresign_plusplus::certificate_nonce_leaf_binding(
+                    decoded_.hosts[index], topic, descriptor) !=
+                    decoded_.leaf_bindings[index]) {
+                return purify::unexpected_error(
+                    purify::ErrorCode::BindingMismatch,
+                    "certificate_parent_test:qualified_leaf_binding");
+            }
+            pinned.prepared_binding = descriptor.prepared_binding;
+        }
+        return {};
+    }
 
     DecodedQualifiedResponse decoded_;
     std::optional<NonceHostBoundSigningRoster> roster_;
@@ -537,12 +599,12 @@ Result<DecodedQualifiedResponse> decode_qualified_response(
 
         CertificateNoncePublicLeafDescriptor descriptor;
         PURIFY_ASSIGN_OR_RETURN(
-            descriptor.leaf_binding, cursor.array<32>(),
+            const auto leaf_binding, cursor.array<32>(),
             "certificate_parent_test:qualified_leaf_binding");
+        result.leaf_bindings.push_back(leaf_binding);
         PURIFY_ASSIGN_OR_RETURN(
-            const auto proof_digest, cursor.array<32>(),
+            descriptor.proof_digest, cursor.array<32>(),
             "certificate_parent_test:qualified_proof_digest");
-        (void)proof_digest;
         PURIFY_ASSIGN_OR_RETURN(
             descriptor.circuit_precommitment, cursor.array<32>(),
             "certificate_parent_test:qualified_precommitment");
@@ -629,12 +691,24 @@ qualified_manifest_fixture(const CertificateNonceParentAccumulator& accumulator,
         const auto proof_bytes =
             static_cast<std::size_t>(proof_count) * kQualifiedMemberProofSize;
         PURIFY_ASSIGN_OR_RETURN(
-            const auto ignored_proofs, cursor.take(proof_bytes),
+            const auto member_proofs, cursor.take(proof_bytes),
             "certificate_parent_test:qualified_member_proofs");
-        (void)ignored_proofs;
+        for (std::uint32_t member = 0; member < proof_count; ++member) {
+            PURIFY_ASSIGN_OR_RETURN(
+                auto nonce_proof,
+                NonceProof::deserialize(
+                    member_proofs.subspan(
+                        member * kQualifiedMemberProofSize +
+                            kQualifiedParentConstantsSize,
+                        NonceProof::kSerializedSize),
+                    secp_context),
+                "certificate_parent_test:qualified_member_proof");
+            decoded.proofs.push_back(std::move(nonce_proof));
+        }
         PURIFY_ASSIGN_OR_RETURN(
             auto response,
-            QualifiedPublicResponse::create(std::move(decoded), secp_context),
+            QualifiedPublicResponse::create(
+                std::move(decoded), accumulator, secp_context),
             "certificate_parent_test:qualified_public_response");
         responses.push_back(std::move(response));
     }
@@ -655,7 +729,7 @@ qualified_manifest_fixture(const CertificateNonceParentAccumulator& accumulator,
             accumulator.leaves(), context_digest, views, secp_context),
         "certificate_parent_test:qualified_manifest");
 
-    responses.front()->first_leaf().leaf_binding.back() ^= 1;
+    responses.front()->first_leaf().proof_digest.back() ^= 1;
     views.clear();
     for (const auto& response : responses) {
         views.push_back(response->view());
@@ -823,6 +897,311 @@ void test_native_receipt_size(TestContext& ctx)
         CertificateNonceNativeReceipt::kStepSerializedSize;
     ctx.expect(*size == expected,
                "native certificate size accounts for every proof exactly");
+}
+
+// A leaf whose transcript names one nonce point and whose norm relation is
+// about another, as the recursive leaf relation sees it.
+struct SplitNonceLeaf {
+    NonceProof proof;
+    purify::bppp::ScalarBytes precommitment{};
+    purify::bppp::PointBytes transcript_nonce{};
+    purify::puresign_plusplus::CertificateNonceLeafParentConstants constants;
+    purify::bppp::accumulation::Digest proof_digest{};
+    purify::bppp::ScalarBytes prepared_binding{};
+    purify::Bytes reduction;
+};
+
+/**
+ * Build the split witness: an honest circuit assignment for the host's
+ * deterministic topic nonce, proved so that the precommitment and the Schnorr
+ * proof name `substitute_scalar * G` while the anchored offset, and so the
+ * norm argument, stay on the deterministic nonce point.
+ */
+Result<SplitNonceLeaf> build_split_nonce_leaf(
+    const purify::SecretKey& secret, const PublicKey& host,
+    const purify::puresign_plusplus::TopicProofCache& cache,
+    const purify::bppp::PointBytes& deterministic_nonce,
+    const FieldElement& substitute_scalar,
+    const CertificateNonceParentAccumulator& accumulator,
+    purify_secp_context* secp_context)
+{
+    namespace candidate = purify::bppp::candidate;
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto circuit,
+        cache.circuit_template.instantiate(host.purify_pubkey),
+        "certificate_parent_test:split_circuit");
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto witness,
+        purify::prove_assignment_data(cache.eval_input, secret),
+        "certificate_parent_test:split_assignment");
+    const purify::bppp::ScalarBytes zero_blind{};
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto substitute_nonce,
+        purify::bppp::pedersen_commit_char(
+            zero_blind, substitute_scalar.to_bytes_be(), secp_context,
+            purify::bppp::base_generator(secp_context),
+            purify::bppp::base_generator(secp_context)),
+        "certificate_parent_test:split_substitute_nonce");
+
+    purify::bppp::ScalarBytes prover_seed{};
+    prover_seed.fill(0x5a);
+    const auto statement_binding =
+        purify::bytes_from_ascii("PureSign/BPPP/Proof/Topic/V4");
+    const std::array<purify::bppp::PointBytes, 1> relation_commitments{
+        deterministic_nonce};
+    const std::array<purify::bppp::PointBytes, 1> transcript_commitments{
+        substitute_nonce};
+    const std::array<FieldElement, 1> transcript_discrete_logs{
+        substitute_scalar};
+    PURIFY_ASSIGN_OR_RETURN(
+        auto publication,
+        candidate::test_support::
+            prove_circuit_zk_norm_arg_v4_with_split_public_commitments(
+                circuit, witness.assignment, prover_seed,
+                relation_commitments, transcript_commitments,
+                transcript_discrete_logs, secp_context, statement_binding),
+        "certificate_parent_test:split_prove");
+
+    SplitNonceLeaf out;
+    out.precommitment = publication.precommitment.bytes();
+    out.transcript_nonce = substitute_nonce;
+    std::copy(substitute_nonce.begin() + 1, substitute_nonce.end(),
+              out.proof.nonce.xonly.begin());
+    out.proof.commitment_point = substitute_nonce;
+    out.proof.raw_commitment = publication.proof.raw_commitment;
+    out.proof.mask_commitment = publication.proof.mask_commitment;
+    out.proof.t2 = publication.proof.t2;
+    out.proof.public_commitment_dlog_nonce =
+        publication.proof.public_commitment_dlog_nonce;
+    out.proof.public_commitment_dlog_response =
+        publication.proof.public_commitment_dlog_response;
+    out.proof.norm_proof = publication.proof.norm_proof;
+
+    // Replay as the leaf relation does: transcript on the substitute point,
+    // anchored offset on the deterministic one.
+    PURIFY_ASSIGN_OR_RETURN(
+        auto prepared,
+        candidate::test_support::
+            prepare_circuit_zk_norm_arg_v4_with_split_public_commitments(
+                circuit, publication, relation_commitments,
+                transcript_commitments, secp_context, statement_binding),
+        "certificate_parent_test:split_replay");
+    if (!prepared.has_value()) {
+        return purify::unexpected_error(
+            purify::ErrorCode::EquationMismatch,
+            "certificate_parent_test:split_replay");
+    }
+    out.constants = {
+        prepared->circuit_binding_digest(),
+        prepared->transcript_input().raw_generator_digest,
+        prepared->transcript_input().coefficient_commitment,
+        prepared->transcript_input().anchored_offset};
+    const auto& basis = accumulator.leaves().basis();
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto norm,
+        purify::bppp::accumulation::
+            prepare_v4_circuit_norm_for_algebraic_reduction(
+                basis, std::move(*prepared), secp_context),
+        "certificate_parent_test:split_norm");
+    out.prepared_binding = norm.prepared_binding().to_bytes_be();
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto reduction,
+        purify::bppp::accumulation::prove_algebraic_norm_reduction(
+            basis, norm, secp_context),
+        "certificate_parent_test:split_reduction");
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto pending,
+        purify::bppp::accumulation::verify_algebraic_norm_reduction(
+            basis, norm, reduction, secp_context),
+        "certificate_parent_test:split_reduction_verify");
+    (void)pending;
+    PURIFY_ASSIGN_OR_RETURN(
+        out.reduction,
+        purify::bppp::accumulation::serialize_algebraic_norm_reduction(
+            basis, reduction, secp_context),
+        "certificate_parent_test:split_reduction_bytes");
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto proof_bytes, out.proof.serialize(secp_context),
+        "certificate_parent_test:split_proof_bytes");
+    out.proof_digest =
+        purify::TaggedHash("Purify/Accountable/CertificateNonceProof/v1")
+            .digest(proof_bytes);
+    return out;
+}
+
+/** The member record the leaf relation hashes, from its own values. */
+purify::bppp::accumulation::Digest relation_member_record(
+    const CertificateNonceResponseAuthorization& authorization,
+    std::uint32_t member_ordinal, const PublicKey& host,
+    std::span<const unsigned char> topic,
+    const purify::puresign_plusplus::CertificateNonceLeafParentConstants&
+        constants,
+    const purify::bppp::accumulation::Digest& leaf_binding)
+{
+    purify::Bytes encoded;
+    const auto append = [&](std::span<const unsigned char> bytes) {
+        encoded.insert(encoded.end(), bytes.begin(), bytes.end());
+    };
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        encoded.push_back(static_cast<unsigned char>(
+            authorization.frame().response_ordinal >> shift));
+    }
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        encoded.push_back(
+            static_cast<unsigned char>(member_ordinal >> shift));
+    }
+    append(authorization.member_digests()[member_ordinal]);
+    append(host.serialize());
+    append(topic);
+    append(constants.circuit_binding_digest);
+    append(constants.coefficient_commitment);
+    append(constants.anchored_offset);
+    append(leaf_binding);
+    return purify::TaggedHash(
+               "Purify/Accountable/CertificateRecursiveMember/v1")
+        .digest(encoded);
+}
+
+/**
+ * A member who knows their nonce secret can prove the deterministic topic
+ * nonce and still have the relation hash, Schnorr-check and sum a nonce of
+ * their choice. The compact verifier must not reproduce that leaf's record
+ * from any descriptor.
+ */
+void expect_split_nonce_leaf_rejected(
+    TestContext& ctx, const purify::SecretKey& secret, const PublicKey& host,
+    const purify::puresign_plusplus::TopicProofCache& cache,
+    std::span<const unsigned char> topic,
+    const purify::puresign_plusplus::PreparedCertificateNonceLeaf& honest,
+    const CertificateNonceResponseAuthorization& authorization,
+    const ConflictContext& context,
+    const CertificateNonceParentAccumulator& accumulator,
+    purify_secp_context* secp_context)
+{
+    const auto& deterministic_nonce = honest.nonce_point();
+    auto split = build_split_nonce_leaf(
+        secret, host, cache, deterministic_nonce,
+        FieldElement::from_u64(0x5eed), accumulator, secp_context);
+    expect_ok(ctx, split,
+              "split nonce leaf constructs and replays as the relation does");
+    if (!split) return;
+    ctx.expect(split->transcript_nonce != deterministic_nonce,
+               "split leaf hashes a nonce other than the deterministic one");
+
+    auto native_verdict =
+        host.verify_topic_nonce_proof(cache, split->proof, secp_context);
+    ctx.expect(!native_verdict.has_value() || !*native_verdict,
+               "native nonce verification rejects the split proof");
+    ctx.expect(
+        !accumulator.leaves().prepare(
+            host, cache, split->proof, secp_context),
+        "native leaf preparation rejects the split proof");
+
+    // The relation's record: constants from the deterministic nonce, leaf
+    // binding over the substitute nonce it hashed and summed.
+    const CertificateNoncePublicLeafDescriptor hashed_by_relation{
+        split->precommitment, split->transcript_nonce, split->proof_digest,
+        split->prepared_binding};
+    const auto relation_binding =
+        purify::puresign_plusplus::certificate_nonce_leaf_binding(
+            host, topic, hashed_by_relation);
+    const auto relation_record = relation_member_record(
+        authorization, 0, host, topic, split->constants, relation_binding);
+    auto honest_record = purify::puresign_plusplus::
+        certificate_nonce_recursive_member_digest(
+            accumulator.leaves(), authorization, 0, host,
+            honest.public_descriptor(), context, secp_context);
+    expect_ok(ctx, honest_record, "honest descriptor resolves its record");
+    if (!honest_record) return;
+    ctx.expect(
+        relation_member_record(
+            authorization, 0, host, topic, honest.parent_constants(),
+            honest.binding_digest()) == *honest_record,
+        "test model of the relation's member record matches the verifier");
+
+    // Descriptor naming the deterministic nonce. The verifier derives exactly
+    // the relation's constants, so before descriptors stopped carrying the
+    // leaf binding, supplying the relation's binding reproduced its record.
+    auto names_deterministic = hashed_by_relation;
+    names_deterministic.nonce_point = deterministic_nonce;
+    auto derived = accumulator.leaves().derive_parent_constants_from_public_data(
+        host, cache, names_deterministic.circuit_precommitment,
+        names_deterministic.nonce_point, secp_context);
+    expect_ok(ctx, derived,
+              "verifier derives constants for the deterministic nonce");
+    if (!derived) return;
+    ctx.expect(*derived == split->constants,
+               "those constants are the split relation's constants");
+    auto deterministic_record = purify::puresign_plusplus::
+        certificate_nonce_recursive_member_digest(
+            accumulator.leaves(), authorization, 0, host,
+            names_deterministic, context, secp_context);
+    ctx.expect(!deterministic_record.has_value() ||
+                   *deterministic_record != relation_record,
+               "descriptor naming the deterministic nonce is rejected");
+
+    // Descriptor naming the substitute nonce. The leaf binding now matches,
+    // and the anchored offset cannot.
+    auto substitute_record = purify::puresign_plusplus::
+        certificate_nonce_recursive_member_digest(
+            accumulator.leaves(), authorization, 0, host,
+            hashed_by_relation, context, secp_context);
+    ctx.expect(!substitute_record.has_value() ||
+                   *substitute_record != relation_record,
+               "descriptor naming the substitute nonce is rejected");
+
+    // Vector for the Rust leaf relation test, which checks that the relation
+    // itself is satisfied by this leaf and outputs `relation_record`.
+    auto proof_bytes = split->proof.serialize(secp_context);
+    expect_ok(ctx, proof_bytes, "split nonce proof serializes");
+    if (!proof_bytes) return;
+    purify::Bytes vector;
+    const auto append = [&](std::span<const unsigned char> bytes) {
+        vector.insert(vector.end(), bytes.begin(), bytes.end());
+    };
+    append(purify::bytes_from_ascii("Purify/CertSplt1"));
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        vector.push_back(static_cast<unsigned char>(
+            authorization.frame().response_ordinal >> shift));
+    }
+    vector.insert(vector.end(), 4, 0);  // member ordinal 0
+    append(authorization.member_digests()[0]);
+    append(host.serialize());
+    append(topic);
+    append(split->constants.circuit_binding_digest);
+    append(split->constants.coefficient_commitment);
+    append(split->constants.anchored_offset);
+    append(split->precommitment);
+    append(deterministic_nonce);
+    append(*proof_bytes);
+    append(split->reduction);
+    append(relation_record);
+    std::array<unsigned char, 32> vector_digest{};
+    purify_sha256(vector_digest.data(), vector.data(), vector.size());
+    const auto pinned = purify::UInt256::from_hex(
+        "f943d83535ccb0dd69ddd3192e24f7cff17fc50d91b89da3258d440b1d08468e")
+        .to_bytes_be();
+    ctx.expect(vector_digest == pinned,
+               "split leaf vector matches its pinned digest");
+    if (const char* path =
+            std::getenv("PURIFY_CERTIFICATE_SPLIT_LEAF_V1_OUT");
+        path != nullptr && *path != '\0') {
+        std::FILE* output = std::fopen(path, "wbx");
+        ctx.expect(output != nullptr,
+                   "split leaf vector output creates exclusively");
+        if (output != nullptr) {
+            const bool written = write_all(output, vector);
+            const bool closed = std::fclose(output) == 0;
+            ctx.expect(written && closed, "split leaf vector writes");
+        }
+        if (vector_digest != pinned) {
+            std::fprintf(stderr, "split leaf vector sha256: ");
+            for (const auto byte : vector_digest) {
+                std::fprintf(stderr, "%02x", byte);
+            }
+            std::fprintf(stderr, " (%zu bytes)\n", vector.size());
+        }
+    }
 }
 
 void test_native_certificate_parent(TestContext& ctx)
@@ -1242,24 +1621,59 @@ void test_native_certificate_parent(TestContext& ctx)
     write_certificate_parent_fixture_if_requested(
         ctx, *linear_witness, *public_frame);
 
-    auto changed_descriptors = descriptors;
-    changed_descriptors.front().leaf_binding.back() ^= 1;
-    const std::array changed_recursive_responses{
-        CertificateNonceRecursiveResponseView(
-            first_inputs->authorization(), signing_context, hosts,
-            body, *response, changed_descriptors),
-        recursive_responses[1],
-    };
-    auto changed_manifest = purify::puresign_plusplus::
-        certificate_nonce_recursive_manifest(
-            accumulator->leaves(), certificate_context,
-            changed_recursive_responses, secp.get());
+    ctx.expect(
+        purify::puresign_plusplus::certificate_nonce_leaf_binding(
+            hosts.front(), *topic, descriptors.front()) ==
+            leaves.front().binding_digest(),
+        "descriptor recomputes the prepared leaf's binding");
+    const auto expect_descriptor_field_bound =
+        [&](auto&& change, const char* message) {
+            auto changed_descriptors = descriptors;
+            change(changed_descriptors.front());
+            const std::array changed_recursive_responses{
+                CertificateNonceRecursiveResponseView(
+                    first_inputs->authorization(), signing_context, hosts,
+                    body, *response, changed_descriptors),
+                recursive_responses[1],
+            };
+            auto changed_manifest = purify::puresign_plusplus::
+                certificate_nonce_recursive_manifest(
+                    accumulator->leaves(), certificate_context,
+                    changed_recursive_responses, secp.get());
+            ctx.expect(
+                !changed_manifest.has_value() ||
+                    changed_manifest->manifest() !=
+                        public_manifest->manifest(),
+                message);
+            return changed_manifest;
+        };
+    auto changed_manifest = expect_descriptor_field_bound(
+        [](CertificateNoncePublicLeafDescriptor& leaf) {
+            leaf.proof_digest.back() ^= 1;
+        },
+        "public certificate manifest binds each leaf's proof digest");
     expect_ok(ctx, changed_manifest,
               "changed public leaf resolves a distinct manifest");
     if (!changed_manifest) return;
-    ctx.expect(
-        changed_manifest->manifest() != public_manifest->manifest(),
-        "public certificate manifest binds each leaf descriptor");
+    expect_descriptor_field_bound(
+        [](CertificateNoncePublicLeafDescriptor& leaf) {
+            leaf.prepared_binding.back() ^= 1;
+        },
+        "public certificate manifest binds each leaf's prepared binding");
+    expect_descriptor_field_bound(
+        [](CertificateNoncePublicLeafDescriptor& leaf) {
+            leaf.circuit_precommitment.back() ^= 1;
+        },
+        "public certificate manifest binds each leaf's precommitment");
+    expect_descriptor_field_bound(
+        [&](CertificateNoncePublicLeafDescriptor& leaf) {
+            leaf.nonce_point = roster->members().front().public_key;
+        },
+        "public certificate manifest binds each leaf's nonce point");
+    expect_split_nonce_leaf_rejected(
+        ctx, generated->secret, hosts.front(), *cache, *topic,
+        leaves.front(), first_inputs->authorization(), signing_context,
+        *accumulator, secp.get());
 
     auto qualified = qualified_manifest_fixture(
         *accumulator, secp.get());

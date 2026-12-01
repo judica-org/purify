@@ -288,7 +288,7 @@ void test_recovery_root_contribution(TestContext& ctx) {
                 *opposite_sign, contribution->share(), effective);
         expect_ok(ctx, opposite_satisfies,
                   "opposite signed assignment evaluates");
-        ctx.expect(opposite_satisfies && !*opposite_satisfies,
+        ctx.expect(opposite_satisfies.has_value() && !*opposite_satisfies,
                    "circuit rejects both opposite companion signs");
     }
 
@@ -306,7 +306,7 @@ void test_recovery_root_contribution(TestContext& ctx) {
                 *split_sign, contribution->share(), effective);
         expect_ok(ctx, split_satisfies,
                   "split signed assignment evaluates");
-        ctx.expect(split_satisfies && !*split_satisfies,
+        ctx.expect(split_satisfies.has_value() && !*split_satisfies,
                    "circuit rejects disagreeing companion signs");
     }
 
@@ -316,7 +316,7 @@ void test_recovery_root_contribution(TestContext& ctx) {
             *contribution, secp.get(), &proof_cache);
     const auto verified = std::chrono::steady_clock::now();
     expect_ok(ctx, accepted, "honest contribution verification runs");
-    ctx.expect(accepted && *accepted,
+    ctx.expect(accepted.has_value() && *accepted,
                "honest formation-bound contribution verifies");
 
     auto encoded = contribution->serialize(secp.get());
@@ -398,7 +398,7 @@ void test_recovery_root_contribution(TestContext& ctx) {
         purify::accountable::verify_recovery_root_contribution(
             fixture->roster, fixture->formation, other_index, *parsed,
             secp.get());
-    ctx.expect(wrong_member && !*wrong_member,
+    ctx.expect(wrong_member.has_value() && !*wrong_member,
                "member index and exact weighted key are proof-bound");
 
     purify::accountable::CoalitionFormationInput alternate_input{
@@ -433,7 +433,7 @@ void test_recovery_root_contribution(TestContext& ctx) {
             purify::accountable::verify_recovery_root_contribution(
                 fixture->roster, fixture->formation, member_index,
                 *changed, secp.get());
-        ctx.expect(changed_result && !*changed_result,
+        ctx.expect(changed_result.has_value() && !*changed_result,
                    "proof rejects a changed companion-point sign");
     }
 
@@ -479,7 +479,7 @@ void test_recovery_root_contribution(TestContext& ctx) {
                     *positive_share, *positive_share, positive_effective);
             expect_ok(ctx, positive_satisfies,
                       "positive centered assignment evaluates");
-            ctx.expect(positive_satisfies && *positive_satisfies,
+            ctx.expect(positive_satisfies.has_value() && *positive_satisfies,
                        "positive centered assignment satisfies the circuit");
         }
     }

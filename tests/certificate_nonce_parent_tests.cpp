@@ -875,20 +875,20 @@ void test_native_receipt_size(TestContext& ctx)
     std::array<std::size_t, 1> member_counts{};
     ctx.expect(
         !purify::puresign_plusplus::
-             certificate_nonce_native_receipt_size(member_counts),
+             certificate_nonce_native_receipt_size(member_counts).has_value(),
         "zero-member certificate response size rejects");
     member_counts[0] =
         CertificateNonceParentPublicInputs::kMemberBatchCapacity + 1;
     ctx.expect(
         !purify::puresign_plusplus::
-             certificate_nonce_native_receipt_size(member_counts),
+             certificate_nonce_native_receipt_size(member_counts).has_value(),
         "oversized certificate response size rejects");
 
     const std::array<std::size_t, 2> two_singletons{1, 1};
     auto size = purify::puresign_plusplus::
         certificate_nonce_native_receipt_size(two_singletons);
     expect_ok(ctx, size, "two-response certificate size derives");
-    if (!size) return;
+    if (!size.has_value()) return;
     constexpr std::size_t expected =
         CertificateNonceNativeReceipt::kHeaderSerializedSize +
         2 * (CertificateNonceNativeReceipt::kResponseHeaderSerializedSize +
@@ -1323,7 +1323,7 @@ void test_native_certificate_parent(TestContext& ctx)
     if (tampered_proof) {
         auto tampered_ok = host.verify_topic_nonce_proof(
             *cache, *tampered_proof, secp.get(), &circuit_cache);
-        tamper_rejected = !tampered_ok || !*tampered_ok;
+        tamper_rejected = !tampered_ok.has_value() || !*tampered_ok;
     }
     ctx.expect(tamper_rejected,
                "changed V4 nonce proof rejects under full verification");
@@ -1430,7 +1430,7 @@ void test_native_certificate_parent(TestContext& ctx)
         certificate_nonce_native_receipt_size(member_counts);
     expect_ok(ctx, expected_size,
               "native certificate receipt size derives");
-    if (!expected_size) return;
+    if (!expected_size.has_value()) return;
     ctx.expect(encoded->size() == *expected_size,
                "native certificate receipt has its exact derived size");
 

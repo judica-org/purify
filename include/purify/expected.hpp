@@ -171,9 +171,18 @@ public:
         return m_has_value;
     }
 
-    [[nodiscard]] explicit operator bool() const noexcept {
+    // A result whose value has its own truth value, such as a Result<bool>
+    // verdict or a nested optional, must be read in two steps: has_value()
+    // for an error, then the value. Testing it directly as a condition would
+    // read only has_value() and take a rejected proof for an accepted one, so
+    // that conversion is deleted. value_or() reads both steps in one call.
+    [[nodiscard]] explicit operator bool() const noexcept
+        requires(!std::is_constructible_v<bool, const T&>) {
         return has_value();
     }
+
+    explicit operator bool() const noexcept
+        requires(std::is_constructible_v<bool, const T&>) = delete;
 
     [[nodiscard]] T& operator*() & {
         return value();
@@ -225,6 +234,17 @@ public:
             throw bad_expected_access<E>();
         }
         return std::move(ValueRef());
+    }
+
+    /** Returns the value, or `fallback` converted to `T` when this holds an error. */
+    template <typename U>
+    [[nodiscard]] T value_or(U&& fallback) const& {
+        return has_value() ? ValueRef() : static_cast<T>(std::forward<U>(fallback));
+    }
+
+    template <typename U>
+    [[nodiscard]] T value_or(U&& fallback) && {
+        return has_value() ? std::move(ValueRef()) : static_cast<T>(std::forward<U>(fallback));
     }
 
     [[nodiscard]] E& error() & {
@@ -377,5 +397,16 @@ private:
     bool has_value_ = true;
     E error_{};
 };
+
+namespace detail {
+
+/** True for an Expected whose value is a bool verdict. */
+template <typename X>
+inline constexpr bool is_bool_result_v = false;
+
+template <typename E>
+inline constexpr bool is_bool_result_v<Expected<bool, E>> = true;
+
+}  // namespace detail
 
 }  // namespace purify

@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -72,6 +73,35 @@ void test_expected_assignment_preserves_error_state(purify_test::TestContext& ct
     }
 }
 
+struct PlainValue {
+    int value = 0;
+};
+
+// A result whose value has its own truth value cannot be tested as a
+// condition: the test would read only has_value() and take a false verdict
+// for success.
+static_assert(!std::is_constructible_v<bool, purify::Expected<bool, int>>);
+static_assert(!std::is_constructible_v<bool, purify::Expected<int, int>>);
+static_assert(!std::is_constructible_v<bool, purify::Expected<std::optional<int>, int>>);
+static_assert(std::is_constructible_v<bool, purify::Expected<PlainValue, int>>);
+static_assert(std::is_constructible_v<bool, purify::Expected<void, int>>);
+static_assert(purify::detail::is_bool_result_v<purify::Expected<bool, int>>);
+static_assert(!purify::detail::is_bool_result_v<purify::Expected<int, int>>);
+
+void test_expected_value_or_reads_both_steps(purify_test::TestContext& ctx)
+{
+    const purify::Expected<bool, int> accepted(true);
+    const purify::Expected<bool, int> rejected(false);
+    const purify::Expected<bool, int> failed(purify::Unexpected<int>(7));
+    ctx.expect(accepted.value_or(false), "value_or returns a held true verdict");
+    ctx.expect(!rejected.value_or(true), "value_or returns a held false verdict");
+    ctx.expect(!failed.value_or(false), "value_or returns the fallback for an error");
+    ctx.expect(purify::Expected<int, int>(purify::Unexpected<int>(1)).value_or(5) == 5,
+               "rvalue value_or returns the fallback for an error");
+    ctx.expect(purify::Expected<int, int>(3).value_or(5) == 3,
+               "rvalue value_or returns the held value");
+}
+
 void test_expected_stays_on_purify_abi(purify_test::TestContext& ctx)
 {
 #if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L
@@ -88,4 +118,5 @@ void run_expected_tests(purify_test::TestContext& ctx)
 {
     test_expected_stays_on_purify_abi(ctx);
     test_expected_assignment_preserves_error_state(ctx);
+    test_expected_value_or_reads_both_steps(ctx);
 }

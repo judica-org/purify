@@ -42,7 +42,7 @@ Result<ExactPointProof> prove_exact_point(
  * The response must already be a canonical scalar; a non-canonical one is an
  * error here, not a rejection.
  */
-Result<bool> verify_exact_point(const PointBytes &point,
+[[nodiscard]] Result<bool> verify_exact_point(const PointBytes &point,
                                 std::span<const unsigned char> context,
                                 const ExactPointProof &proof,
                                 purify_secp_context *secp_context);

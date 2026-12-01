@@ -1111,6 +1111,17 @@ Result<bool> NonceHost::verify_topic_nonce_proof(
         circuit_cache != nullptr ? circuit_cache : &cache.backend_cache);
 }
 
+bppp::accumulation::Digest certificate_nonce_leaf_binding(
+    const PublicKey& host, std::span<const unsigned char> topic,
+    const CertificateNoncePublicLeafDescriptor& descriptor) {
+    const auto nonce_host = host.purify_pubkey.to_bytes_be();
+    return kCertificateNonceLeafHash.digest_many<6>({
+        nonce_host, topic, descriptor.proof_digest,
+        descriptor.circuit_precommitment, descriptor.nonce_point,
+        descriptor.prepared_binding,
+    });
+}
+
 Result<CertificateNonceLeafAccumulator>
 CertificateNonceLeafAccumulator::create(
     purify_secp_context* secp_context) {
@@ -1267,11 +1278,11 @@ CertificateNonceLeafAccumulator::prepare(
     const auto proof_digest =
         kCertificateNonceProofHash.digest(proof_bytes);
     const auto nonce_host = public_key.purify_pubkey.to_bytes_be();
-    const auto prepared_binding = norm.prepared_binding().to_bytes_be();
-    const auto binding_digest = kCertificateNonceLeafHash.digest_many<6>({
-        nonce_host, cache.topic, proof_digest, circuit_precommitment,
-        proof.commitment_point, prepared_binding,
-    });
+    const auto binding_digest = certificate_nonce_leaf_binding(
+        public_key, cache.topic,
+        CertificateNoncePublicLeafDescriptor{
+            circuit_precommitment, proof.commitment_point, proof_digest,
+            norm.prepared_binding().to_bytes_be()});
     return PreparedCertificateNonceLeaf(
         circuit_precommitment, proof.commitment_point, nonce_host,
         cache.topic, proof_digest, binding_digest,

@@ -111,7 +111,7 @@ by normal tests. A missing override retains the frozen vector path.
 
 ## Certificate parent
 
-The certificate-parent tests pin four checked-in cross-language vectors:
+The certificate-parent tests pin five checked-in cross-language vectors:
 
 | Vector | Encoded bytes | SHA256 |
 | --- | ---: | --- |
@@ -119,6 +119,7 @@ The certificate-parent tests pin four checked-in cross-language vectors:
 | `certificate_response_authorization_v1.txt` | 1,947 | `8199cfcf64a55db72ec3c7e110e860bef411992f0b5dd83a0b40e60db36a8c78` |
 | `certificate_joined_witness_v2.bin` | 13,782 | `21146d1a2c78206288e741efb57995daba871f787a25ab8548e0119ce58c48d5` |
 | `certificate_joined_witness_v3.bin` | 14,608 | `36a4806d937edd496f28464248256512d45e51e25e36b5b6c184e991b88c9d46` |
+| `certificate_split_leaf_v1.bin` | 2,345 | `f943d83535ccb0dd69ddd3192e24f7cff17fc50d91b89da3258d440b1d08468e` |
 
 The bound-candidate vector is 390 bytes encoded as lowercase hex and five
 newlines. C++ produces the dimension-two accountable candidate step; Rust
@@ -137,6 +138,18 @@ certificate-parent prover. CertJWit3 is the production linear witness. It
 adds the fixed native basis and places one reduction and bound transition
 beside each of the four ordered members, with no detached receipt or tree
 suffix.
+
+`certificate_split_leaf_v1.bin` is a negative vector for one member leaf. Its
+circuit witness is honest for the host's deterministic topic nonce and its
+anchored offset is built from that nonce point, but its precommitment and
+Schnorr proof name a different point. C++ produces it with the test-only
+split prover in `src/protocol/circuit_proof_test_support.hpp`. Rust checks
+that the leaf relation alone is satisfied by it, outputs the substitute nonce,
+and hashes the member record stored in the vector's last 32 bytes. C++ checks
+that the compact verifier, which recomputes each leaf binding from the public
+descriptor, cannot reproduce that record from a descriptor naming either
+nonce. Regenerate it with `PURIFY_CERTIFICATE_SPLIT_LEAF_V1_OUT=/new/path`
+and `build/purify_tests --suite certificate_nonce_parent`.
 
 The qualified CertJWit3 has two responses with two members each. Its external
 96-byte `Purify/CertPub1\0` frame has SHA256

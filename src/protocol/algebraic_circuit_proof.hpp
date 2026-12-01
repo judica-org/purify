@@ -148,7 +148,7 @@ private:
       const CircuitZkNormArgPublicationV4 &,
       std::span<const PointBytes>, purify_secp_context *,
       std::span<const unsigned char>, bool,
-      ExperimentalCircuitBackend *);
+      ExperimentalCircuitBackend *, const std::span<const PointBytes> *);
 };
 
 Result<std::optional<PreparedCircuitZkNormArgV4>>
@@ -159,7 +159,12 @@ prepare_circuit_zk_norm_arg_v4_impl(
     purify_secp_context *secp_context,
     std::span<const unsigned char> statement_binding,
     bool externalize_commitments,
-    ExperimentalCircuitBackend *cache);
+    ExperimentalCircuitBackend *cache,
+    // Negative tests only: points to anchor the norm relation to instead of
+    // `public_commitments`, which then enter only the precommitment and the
+    // Schnorr check. Every verifier passes null, and a build without the
+    // test suite refuses anything else. See circuit_proof_test_support.hpp.
+    const std::span<const PointBytes> *split_relation_commitments = nullptr);
 
 /** Verifier-derived constants needed by a constrained V4 parent leaf. */
 struct CircuitNormParentConstantsV4 {
@@ -196,9 +201,11 @@ derive_circuit_norm_parent_constants_v4_with_public_commitments(
  *
  * Nothing here shows that `precommitment` commits to `public_commitments`.
  * The caller must establish that by other means. Construction leaves use the
- * raw-commitment form above instead; the certificate nonce parent is the one
- * remaining caller, and its binding has not been re-examined since that form
- * was added. The returned `precommitment` is the one passed in.
+ * raw-commitment form above instead. The certificate nonce parent is the one
+ * remaining caller: it hashes this precommitment and the nonce point into the
+ * leaf binding it recomputes for each member record, and the parent relation
+ * hashes its own precommitment and nonce point into the same binding, so the
+ * two must agree. The returned `precommitment` is the one passed in.
  */
 [[nodiscard]] Result<CircuitNormParentConstantsV4>
 derive_circuit_norm_parent_constants_v4_from_precommitment(

@@ -358,10 +358,10 @@ public:
         Expr out);
 
     /** @brief Evaluates only the public-key-agnostic base circuit cached inside the template. */
-    Result<bool> partial_evaluate(const BulletproofAssignmentData& assignment) const;
+    [[nodiscard]] Result<bool> partial_evaluate(const BulletproofAssignmentData& assignment) const;
 
     /** @brief Evaluates only the late-bound public-key/output constraints against one assignment. */
-    Result<bool> final_evaluate(const BulletproofAssignmentData& assignment, const UInt512& pubkey) const;
+    [[nodiscard]] Result<bool> final_evaluate(const BulletproofAssignmentData& assignment, const UInt512& pubkey) const;
 
     /** @brief Returns a stable digest of the packed base circuit plus late-bound expressions. */
     Result<Bytes> integrity_digest() const;
@@ -424,14 +424,14 @@ Result<ExperimentalBulletproofProof> prove_experimental_circuit(
     ExperimentalBulletproofBackendCache* backend_cache = nullptr);
 
 /** @brief Verifies a proof produced by `prove_experimental_circuit` against the same native circuit and ordered output commitments. */
-Result<bool> verify_experimental_circuit(
+[[nodiscard]] Result<bool> verify_experimental_circuit(
     const NativeBulletproofCircuit& circuit,
     const ExperimentalBulletproofProof& proof,
     const BulletproofGeneratorBytes& value_generator,
     purify_secp_context* secp_context,
     std::span<const unsigned char> statement_binding = {},
     ExperimentalBulletproofBackendCache* backend_cache = nullptr);
-Result<bool> verify_experimental_circuit(
+[[nodiscard]] Result<bool> verify_experimental_circuit(
     const NativeBulletproofCircuit::PackedWithSlack& circuit,
     const ExperimentalBulletproofProof& proof,
     const BulletproofGeneratorBytes& value_generator,

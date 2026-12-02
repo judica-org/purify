@@ -127,19 +127,19 @@ void test_companion_scalar_escrow(TestContext& ctx) {
     auto changed_context = context;
     changed_context.push_back(0);
     auto rejected = verify(recipient->public_key, old_root->public_key, *ciphertext, changed_context, *proof, secp.get());
-    ctx.expect(!rejected || !*rejected, "unchanged escrow proof rejects another context");
+    ctx.expect(!rejected.has_value() || !*rejected, "unchanged escrow proof rejects another context");
     rejected = verify(first_ephemeral->public_key, old_root->public_key, *ciphertext, context, *proof, secp.get());
-    ctx.expect(!rejected || !*rejected, "unchanged escrow proof rejects another recipient");
+    ctx.expect(!rejected.has_value() || !*rejected, "unchanged escrow proof rejects another recipient");
     rejected = verify(recipient->public_key, first_ephemeral->public_key, *ciphertext, context, *proof, secp.get());
-    ctx.expect(!rejected || !*rejected, "unchanged escrow proof rejects another old root");
+    ctx.expect(!rejected.has_value() || !*rejected, "unchanged escrow proof rejects another old root");
     auto changed = *ciphertext;
     changed.masked[0] = changed.masked[0] + FieldElement::one();
     rejected = verify(recipient->public_key, old_root->public_key, changed, context, *proof, secp.get());
-    ctx.expect(!rejected || !*rejected, "unchanged escrow proof rejects a changed encrypted scalar");
+    ctx.expect(!rejected.has_value() || !*rejected, "unchanged escrow proof rejects a changed encrypted scalar");
     changed = *ciphertext;
     std::swap(changed.ephemeral[0], changed.ephemeral[1]);
     rejected = verify(recipient->public_key, old_root->public_key, changed, context, *proof, secp.get());
-    ctx.expect(!rejected || !*rejected, "unchanged escrow proof rejects reordered ephemeral keys");
+    ctx.expect(!rejected.has_value() || !*rejected, "unchanged escrow proof rejects reordered ephemeral keys");
     ctx.expect(!decrypt_checked(first_ephemeral->secret, recipient->public_key, old_root->public_key, *ciphertext, context, *proof, secp.get()),
                "wrong decryption secret rejects even with the correct public ciphertext");
     changed.ephemeral[0] = purify::packed_public_key_space_size();

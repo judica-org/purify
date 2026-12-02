@@ -671,7 +671,7 @@ void check_v3_circuit_adapter(TestContext& ctx,
             verify_experimental_circuit_zk_norm_arg_with_public_commitments(
                 circuit, item->proof, outputs, secp,
                 item->statement_binding);
-        ctx.expect(standalone && *standalone,
+        ctx.expect(standalone.has_value() && *standalone,
                    "independent V3 circuit proof verifies standalone");
         auto prepared = accum::
             prepare_experimental_circuit_zk_norm_arg_with_public_commitments(
@@ -817,7 +817,7 @@ void check_generic_v3_circuit_adapter(TestContext& ctx,
         auto standalone =
             purify::bppp::verify_experimental_circuit_zk_norm_arg(
                 circuit, item->proof, secp, item->statement_binding);
-        ctx.expect(standalone && *standalone,
+        ctx.expect(standalone.has_value() && *standalone,
                    "independent generic V3 proof verifies standalone");
         auto prepared = accum::prepare_experimental_circuit_zk_norm_arg(
             *basis, circuit, item->proof, secp, item->statement_binding);
@@ -907,7 +907,7 @@ void check_generic_v3_circuit_adapter(TestContext& ctx,
     auto binding_standalone =
         purify::bppp::verify_experimental_circuit_zk_norm_arg(
             circuit, first.proof, secp, changed_binding);
-    ctx.expect(binding_standalone && !*binding_standalone,
+    ctx.expect(binding_standalone.has_value() && !*binding_standalone,
                "generic V3 proof rejects another statement binding");
     reject_pending(accum::prepare_experimental_circuit_zk_norm_arg(
         *basis, circuit, first.proof, secp, changed_binding));
@@ -920,7 +920,7 @@ void check_generic_v3_circuit_adapter(TestContext& ctx,
     auto circuit_standalone =
         purify::bppp::verify_experimental_circuit_zk_norm_arg(
             changed_circuit, first.proof, secp, first.statement_binding);
-    ctx.expect(circuit_standalone && !*circuit_standalone,
+    ctx.expect(circuit_standalone.has_value() && !*circuit_standalone,
                "generic V3 proof rejects another same-shaped circuit");
     reject_pending(accum::prepare_experimental_circuit_zk_norm_arg(
         *basis, changed_circuit, first.proof, secp,
@@ -965,14 +965,14 @@ void check_v4_algebraic_circuit_adapter(
         circuit, *publication, secp, binding);
     expect_ok(ctx, prepared,
               "V4 hidden outer statement prepares");
-    if (!prepared || !prepared->has_value()) {
+    if (!prepared.has_value() || !prepared->has_value()) {
         ctx.expect(false,
                    "V4 hidden preparation returns a pending norm");
         return;
     }
     const auto standalone = candidate::verify_circuit_zk_norm_arg_v4(
         circuit, *publication, secp, binding);
-    ctx.expect(standalone && *standalone,
+    ctx.expect(standalone.has_value() && *standalone,
                "V4 full verification remains a separate path");
 
     auto reconstructed =
@@ -1137,7 +1137,7 @@ void check_v4_algebraic_circuit_adapter(
         purify::bytes_from_ascii("test/v4-algebraic-adapter/wrong");
     auto changed_binding = candidate::prepare_circuit_zk_norm_arg_v4(
         circuit, *publication, secp, wrong_binding);
-    ctx.expect(changed_binding && !changed_binding->has_value(),
+    ctx.expect(changed_binding.has_value() && !changed_binding->has_value(),
                "V4 preparation rejects binding substitution");
 
     auto changed_circuit = circuit;
@@ -1148,7 +1148,7 @@ void check_v4_algebraic_circuit_adapter(
     auto changed_coefficients =
         candidate::prepare_circuit_zk_norm_arg_v4(
             changed_circuit, *publication, secp, binding);
-    ctx.expect(changed_coefficients &&
+    ctx.expect(changed_coefficients.has_value() &&
                    !changed_coefficients->has_value(),
                "V4 preparation rejects coefficient-circuit substitution");
 
@@ -1186,7 +1186,7 @@ void check_v4_algebraic_circuit_adapter(
             circuit, changed_gamma, secp, binding);
     expect_ok(ctx, changed_gamma_prepared,
               "changed V4 round remains a pending inner obligation");
-    if (!changed_gamma_prepared ||
+    if (!changed_gamma_prepared.has_value() ||
         !changed_gamma_prepared->has_value()) {
         ctx.expect(false,
                    "changed V4 round has canonical proof encodings");
@@ -1236,7 +1236,7 @@ void check_v4_algebraic_circuit_adapter(
             circuit, *public_publication, public_points, secp, binding);
     expect_ok(ctx, public_prepared,
               "V4 public outer statement prepares");
-    if (!public_prepared || !public_prepared->has_value()) {
+    if (!public_prepared.has_value() || !public_prepared->has_value()) {
         ctx.expect(false,
                    "V4 public preparation returns a pending norm");
         return;

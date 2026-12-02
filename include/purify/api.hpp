@@ -285,7 +285,7 @@ Result<BulletproofWitnessData> prove_assignment_data(const Bytes& message, const
  * @param witness Witness bundle to validate.
  * @return True when the witness satisfies the circuit, or `ErrorCode::HashToCurveExhausted`.
  */
-Result<bool> evaluate_verifier_circuit(const Bytes& message, const BulletproofWitnessData& witness);
+[[nodiscard]] Result<bool> evaluate_verifier_circuit(const Bytes& message, const BulletproofWitnessData& witness);
 
 /**
  * @brief Evaluates the generated verifier circuit using a witness derived from a secret.
@@ -293,7 +293,7 @@ Result<bool> evaluate_verifier_circuit(const Bytes& message, const BulletproofWi
  * @param secret Owned secret key.
  * @return True when the derived witness satisfies the circuit, or `ErrorCode::HashToCurveExhausted`.
  */
-Result<bool> evaluate_verifier_circuit(const Bytes& message, const SecretKey& secret);
+[[nodiscard]] Result<bool> evaluate_verifier_circuit(const Bytes& message, const SecretKey& secret);
 
 /**
  * @brief Serializes the witness assignment produced for a message and secret.

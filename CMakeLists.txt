@@ -377,7 +377,7 @@ function(purify_enable_release_optimizations target)
     target_compile_definitions(${target} PRIVATE NDEBUG)
 endfunction()
 
-add_library(purify
+set(PURIFY_LIBRARY_SOURCES
     src/core/core.c
     src/core/curve.c
     src/core/field.c
@@ -412,15 +412,27 @@ add_library(purify
     src/bridge/bppp_bridge.c
 )
 
+add_library(purify ${PURIFY_LIBRARY_SOURCES})
+
 add_library(purify::purify ALIAS purify)
 
 purify_configure_library_target(purify)
 
-if(PURIFY_BUILD_TESTS)
-    target_compile_definitions(purify PRIVATE
-        PURIFY_INTERNAL_TEST_SUPPORT=1
+# Links the private Rust verifier backend into a library target. The
+# installable library and the test-only copy below must stay identical here.
+function(purify_attach_parent_verifier_backend target)
+    target_link_libraries(${target} PRIVATE
+        purify_construction_parent_backend
     )
-endif()
+    target_sources(${target} PRIVATE
+        src/puresign/certificate_parent_verifier.cpp
+        src/puresign/construction_parent_verifier.cpp
+    )
+    target_compile_definitions(${target} PUBLIC
+        PURIFY_HAS_CERTIFICATE_PARENT_VERIFIER=1
+        PURIFY_HAS_CONSTRUCTION_PARENT_VERIFIER=1
+    )
+endfunction()
 
 if(PURIFY_BUILD_CONSTRUCTION_PARENT_VERIFIER)
     if(NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -633,17 +645,7 @@ if(PURIFY_BUILD_CONSTRUCTION_PARENT_VERIFIER)
     add_dependencies(purify_construction_parent_backend
         purify_construction_parent_backend_build
     )
-    target_link_libraries(purify PRIVATE
-        purify_construction_parent_backend
-    )
-    target_sources(purify PRIVATE
-        src/puresign/certificate_parent_verifier.cpp
-        src/puresign/construction_parent_verifier.cpp
-    )
-    target_compile_definitions(purify PUBLIC
-        PURIFY_HAS_CERTIFICATE_PARENT_VERIFIER=1
-        PURIFY_HAS_CONSTRUCTION_PARENT_VERIFIER=1
-    )
+    purify_attach_parent_verifier_backend(purify)
     install(FILES "${PURIFY_CONSTRUCTION_PARENT_LIBRARY}"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}
     )
@@ -801,6 +803,23 @@ if(WIN32)
     target_link_libraries(purify PUBLIC bcrypt)
 endif()
 
+# Tests that drive internal hooks link this copy of the library. It alone
+# defines PURIFY_INTERNAL_TEST_SUPPORT, so the installable purify target never
+# carries the test-only prover and replay entry points, in any configuration.
+if(PURIFY_BUILD_TESTS)
+    add_library(purify_test_support STATIC ${PURIFY_LIBRARY_SOURCES})
+    purify_configure_library_target(purify_test_support)
+    target_compile_definitions(purify_test_support PRIVATE
+        PURIFY_INTERNAL_TEST_SUPPORT=1
+    )
+    if(PURIFY_BUILD_CONSTRUCTION_PARENT_VERIFIER)
+        purify_attach_parent_verifier_backend(purify_test_support)
+    endif()
+    if(WIN32)
+        target_link_libraries(purify_test_support PUBLIC bcrypt)
+    endif()
+endif()
+
 install(TARGETS purify
     EXPORT purifyTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -860,40 +879,7 @@ endif()
 if(PURIFY_BUILD_BENCH)
     add_subdirectory(third_party/nanobench EXCLUDE_FROM_ALL)
 
-    add_library(purify_bench_support STATIC
-        src/core/core.c
-        src/core/curve.c
-        src/core/field.c
-        src/core/uint.c
-        src/api/c_api.cpp
-        src/api/api.cpp
-        src/protocol/bulletproof.cpp
-        src/protocol/nonce_batch.cpp
-        src/support/curve.cpp
-        src/protocol/expr.cpp
-        src/legacy_bulletproof/scratch_frames.c
-        src/support/numeric.cpp
-        src/puresign/legacy.cpp
-        src/puresign/codecs/legacy.cpp
-        src/puresign/bppp.cpp
-        src/puresign/certificate_nonce_parent_accumulation.cpp
-        src/puresign/certificate_nonce_parent_prover_input.cpp
-        src/puresign/codecs/bppp.cpp
-        src/puresign/accountable.cpp
-        src/puresign/coalition_formation.cpp
-        src/puresign/accountable_roster.cpp
-        src/puresign/accountable_responses.cpp
-        src/puresign/recovery_root.cpp
-        src/puresign/anchor_escrow.cpp
-        src/puresign/construction_receipt.cpp
-        src/puresign/construction_parent_input.cpp
-        src/puresign/construction_parent_prover_input.cpp
-        src/protocol/bppp.cpp
-        src/protocol/accumulation.cpp
-        src/protocol/sha256_transcript.cpp
-        src/protocol/sha256_circuit_transcript.cpp
-        src/bridge/bppp_bridge.c
-    )
+    add_library(purify_bench_support STATIC ${PURIFY_LIBRARY_SOURCES})
 
     purify_configure_library_target(purify_bench_support)
     purify_enable_release_optimizations(purify_bench_support)
@@ -1064,8 +1050,19 @@ if(PURIFY_BUILD_TESTS)
 
     target_link_libraries(purify_tests
         PRIVATE
-            purify::purify
+            purify_test_support
     )
+    # The package and symbol tests inspect the installable library, and CI
+    # builds only this target before running them.
+    add_dependencies(purify_tests purify)
+    if(UNIX AND CMAKE_NM)
+        add_test(NAME purify.tests.installable_library_has_no_test_hooks
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_NM=${CMAKE_NM}"
+                "-DTEST_LIBRARY=$<TARGET_FILE:purify>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/library_test_hooks.cmake"
+        )
+    endif()
 
     target_include_directories(purify_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/support"

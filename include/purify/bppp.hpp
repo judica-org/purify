@@ -303,7 +303,7 @@ Result<ExperimentalCircuitNormArgProof> prove_experimental_circuit_norm_arg_to_c
  * @param statement_binding Optional statement bytes folded into the public reduction challenges.
  * @return True when the proof verifies against the public circuit statement.
  */
-Result<bool> verify_experimental_circuit_norm_arg(
+[[nodiscard]] Result<bool> verify_experimental_circuit_norm_arg(
     const NativeBulletproofCircuit& circuit,
     const ExperimentalCircuitNormArgProof& proof,
     purify_secp_context* secp_context,
@@ -347,7 +347,7 @@ Result<ExperimentalCircuitZkNormArgProof> prove_experimental_circuit_zk_norm_arg
  * @param statement_binding Optional statement bytes folded into the public reduction challenges.
  * @return True when the masked proof verifies against the public circuit statement.
  */
-Result<bool> verify_experimental_circuit_zk_norm_arg(
+[[nodiscard]] Result<bool> verify_experimental_circuit_zk_norm_arg(
     const NativeBulletproofCircuit& circuit,
     const ExperimentalCircuitZkNormArgProof& proof,
     purify_secp_context* secp_context,
@@ -387,7 +387,7 @@ Result<ExperimentalCircuitZkNormArgProof> prove_experimental_circuit_zk_norm_arg
  * group claim with the soundness loss documented on the proving API, not as independent Schnorr
  * proofs for every commitment.
  */
-Result<bool> verify_experimental_circuit_zk_norm_arg_with_public_commitments(
+[[nodiscard]] Result<bool> verify_experimental_circuit_zk_norm_arg_with_public_commitments(
     const NativeBulletproofCircuit& circuit,
     const ExperimentalCircuitZkNormArgProof& proof,
     std::span<const PointBytes> public_commitments,

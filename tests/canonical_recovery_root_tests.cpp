@@ -328,7 +328,7 @@ void test_setup_and_recovery(TestContext& ctx) {
         verify_experimental_circuit_zk_norm_arg_with_public_commitments(
             *legacy_circuit, *legacy_proof, legacy_outputs, secp.get(),
             legacy_binding);
-    ctx.expect(legacy_valid && *legacy_valid,
+    ctx.expect(legacy_valid.has_value() && *legacy_valid,
                "legacy V3 setup proof verifies in its own protocol");
     Bytes version_flipped_legacy;
     version_flipped_legacy.reserve(

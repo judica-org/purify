@@ -324,7 +324,9 @@ inline constexpr std::string_view Error::message() const noexcept {
  * @brief Evaluates an expected-like expression and returns the wrapped error on failure.
  *
  * This is intended for `Status`-style propagation and may also be used with `Result<T>` when the
- * value is intentionally discarded. `context` is forwarded to `unexpected_error()`.
+ * value is intentionally discarded. A `Result<bool>` is refused at compile time: its value is a
+ * verdict, so bind it with `PURIFY_ASSIGN_OR_RETURN` and check it. `context` is forwarded to
+ * `unexpected_error()`.
  */
 #define PURIFY_RETURN_IF_ERROR(expr, context) \
     PURIFY_DETAIL_RETURN_IF_ERROR_IMPL(PURIFY_DETAIL_CONCAT(_purify_status_, __COUNTER__), expr, context)
@@ -340,6 +342,9 @@ inline constexpr std::string_view Error::message() const noexcept {
 
 #define PURIFY_DETAIL_RETURN_IF_ERROR_IMPL(status_name, expr, context) \
     auto status_name = (expr); \
+    static_assert(!::purify::detail::is_bool_result_v<decltype(status_name)>, \
+                  "PURIFY_RETURN_IF_ERROR would discard a Result<bool> verdict; " \
+                  "bind it with PURIFY_ASSIGN_OR_RETURN and check it"); \
     if (!status_name.has_value()) \
         return ::purify::unexpected_error(status_name.error(), context)
 

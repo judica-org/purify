@@ -50,6 +50,12 @@ public:
      * roster entry and host to the full response so a recursive step need not
      * absorb every member. None of these digests verifies a nonce proof or the
      * scalar-response equation.
+     *
+     * The authorization also keeps the accountable topic, the response
+     * challenge, the scalar response and the ordered hosts it was created
+     * from. Every function that is given a host, context, body or response
+     * again beside it rejects one that differs, so the roster check above
+     * always covers the inputs the recursive records are derived from.
      */
     [[nodiscard]] static Result<CertificateNonceResponseAuthorization>
     create(
@@ -86,6 +92,28 @@ public:
     {
         return member_digests_;
     }
+    /** Nonce evaluation input derived from the authorized context. */
+    [[nodiscard]] const std::array<unsigned char, 32>& topic() const noexcept
+    {
+        return topic_;
+    }
+    /** Response challenge derived from the authorized context and body. */
+    [[nodiscard]] const std::array<unsigned char, 32>& challenge()
+        const noexcept
+    {
+        return challenge_;
+    }
+    /** The authorized scalar response. */
+    [[nodiscard]] const std::array<unsigned char, 32>& response_scalar()
+        const noexcept
+    {
+        return response_scalar_;
+    }
+    /** The authorized nonce hosts, in roster order. */
+    [[nodiscard]] std::span<const PublicKey> ordered_hosts() const noexcept
+    {
+        return ordered_hosts_;
+    }
 
 private:
     CertificateNonceResponseAuthorization(
@@ -93,12 +121,20 @@ private:
         bppp::accumulation::Digest common_digest,
         bppp::accumulation::Digest response_digest,
         bppp::accumulation::Digest response_binding,
-        std::vector<bppp::accumulation::Digest> member_digests)
+        std::vector<bppp::accumulation::Digest> member_digests,
+        std::array<unsigned char, 32> topic,
+        std::array<unsigned char, 32> challenge,
+        std::array<unsigned char, 32> response_scalar,
+        std::vector<PublicKey> ordered_hosts)
         : frame_(std::move(frame)),
           common_digest_(common_digest),
           response_digest_(response_digest),
           response_binding_(response_binding),
-          member_digests_(std::move(member_digests))
+          member_digests_(std::move(member_digests)),
+          topic_(topic),
+          challenge_(challenge),
+          response_scalar_(response_scalar),
+          ordered_hosts_(std::move(ordered_hosts))
     {
     }
 
@@ -107,13 +143,19 @@ private:
     bppp::accumulation::Digest response_digest_{};
     bppp::accumulation::Digest response_binding_{};
     std::vector<bppp::accumulation::Digest> member_digests_;
+    std::array<unsigned char, 32> topic_{};
+    std::array<unsigned char, 32> challenge_{};
+    std::array<unsigned char, 32> response_scalar_{};
+    std::vector<PublicKey> ordered_hosts_;
 };
 
 /**
  * Derive the recursive record digest for one authenticated nonce leaf.
  *
- * The Purify half of the supplied host must equal the leaf nonce host, and
- * the leaf topic must equal the nonce input recomputed from the context.
+ * The supplied host must be the authorized host at `member_ordinal`, the
+ * context must be the authorized context, the Purify half of the host must
+ * equal the leaf nonce host, and the leaf topic must equal the nonce input
+ * recomputed from the context.
  */
 [[nodiscard]] Result<bppp::accumulation::Digest>
 certificate_nonce_recursive_member_digest(
@@ -128,6 +170,7 @@ certificate_nonce_recursive_member_digest(
  *
  * Parent constants are recomputed from the host, accountable topic, and
  * descriptor. Callers cannot supply constants recovered from a raw proof.
+ * The host and context must be the authorized ones, as above.
  */
 [[nodiscard]] Result<bppp::accumulation::Digest>
 certificate_nonce_recursive_member_digest(
@@ -143,9 +186,10 @@ certificate_nonce_recursive_member_digest(
  *
  * This is framing, not authorization verification. The response binding is
  * hashed in full beside the supplied signing key, scalar response, and the
- * challenge recomputed from the supplied context and body. A mismatched set
- * therefore derives a different value from the verifier-recomputed manifest;
- * callers must compare that manifest before accepting the recursive result.
+ * challenge recomputed from the supplied context and body. The context, body
+ * and response must be the ones the authorization was created from; any
+ * other set is rejected. Callers must still compare the resulting manifest
+ * with the verifier-recomputed one before accepting the recursive result.
  */
 [[nodiscard]] Result<bppp::accumulation::Digest>
 certificate_nonce_recursive_step_digest(
@@ -160,7 +204,9 @@ certificate_nonce_recursive_step_digest(
  * Borrowed proof-free inputs for one ordered certificate response.
  *
  * Owning input ranges must be lvalues. Rvalue ranges are admitted only when
- * the standard marks them as borrowed, as it does for std::span.
+ * the standard marks them as borrowed, as it does for std::span. Resolving a
+ * view rejects it unless its context, hosts, body and response are the ones
+ * its authorization was created from.
  */
 class CertificateNonceRecursiveResponseView
 {

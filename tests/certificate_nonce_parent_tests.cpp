@@ -875,20 +875,20 @@ void test_native_receipt_size(TestContext& ctx)
     std::array<std::size_t, 1> member_counts{};
     ctx.expect(
         !purify::puresign_plusplus::
-             certificate_nonce_native_receipt_size(member_counts),
+             certificate_nonce_native_receipt_size(member_counts).has_value(),
         "zero-member certificate response size rejects");
     member_counts[0] =
         CertificateNonceParentPublicInputs::kMemberBatchCapacity + 1;
     ctx.expect(
         !purify::puresign_plusplus::
-             certificate_nonce_native_receipt_size(member_counts),
+             certificate_nonce_native_receipt_size(member_counts).has_value(),
         "oversized certificate response size rejects");
 
     const std::array<std::size_t, 2> two_singletons{1, 1};
     auto size = purify::puresign_plusplus::
         certificate_nonce_native_receipt_size(two_singletons);
     expect_ok(ctx, size, "two-response certificate size derives");
-    if (!size) return;
+    if (!size.has_value()) return;
     constexpr std::size_t expected =
         CertificateNonceNativeReceipt::kHeaderSerializedSize +
         2 * (CertificateNonceNativeReceipt::kResponseHeaderSerializedSize +
@@ -1323,7 +1323,7 @@ void test_native_certificate_parent(TestContext& ctx)
     if (tampered_proof) {
         auto tampered_ok = host.verify_topic_nonce_proof(
             *cache, *tampered_proof, secp.get(), &circuit_cache);
-        tamper_rejected = !tampered_ok || !*tampered_ok;
+        tamper_rejected = !tampered_ok.has_value() || !*tampered_ok;
     }
     ctx.expect(tamper_rejected,
                "changed V4 nonce proof rejects under full verification");
@@ -1430,7 +1430,7 @@ void test_native_certificate_parent(TestContext& ctx)
         certificate_nonce_native_receipt_size(member_counts);
     expect_ok(ctx, expected_size,
               "native certificate receipt size derives");
-    if (!expected_size) return;
+    if (!expected_size.has_value()) return;
     ctx.expect(encoded->size() == *expected_size,
                "native certificate receipt has its exact derived size");
 
@@ -1674,6 +1674,92 @@ void test_native_certificate_parent(TestContext& ctx)
         ctx, generated->secret, hosts.front(), *cache, *topic,
         leaves.front(), first_inputs->authorization(), signing_context,
         *accumulator, secp.get());
+
+    // A view takes its context, hosts, body and response separately from
+    // the authorization that checked them against the roster. A copy that
+    // differs must not resolve: a substitute Purify host under the member's
+    // BIP340 key is how a coalition would certify nonces it chose freely.
+    std::array<unsigned char, 32> substitute_seed{};
+    substitute_seed.fill(0xd2);
+    auto substitute_generated = purify::generate_key(substitute_seed);
+    expect_ok(ctx, substitute_generated,
+              "substitute nonce host secret derives");
+    if (!substitute_generated) return;
+    auto substitute_signer =
+        purify::puresign_plusplus::KeyPair::from_secret(
+            substitute_generated->secret, secp.get());
+    expect_ok(ctx, substitute_signer, "substitute nonce host derives");
+    if (!substitute_signer) return;
+    auto substitute_host = substitute_signer->public_key();
+    substitute_host.bip340_pubkey = host.bip340_pubkey;
+    const std::array substitute_hosts{substitute_host};
+    auto relabeled_host = host;
+    relabeled_host.bip340_pubkey.back() ^= 1;
+    auto changed_body = body;
+    changed_body.back() ^= 1;
+    auto changed_response_bytes = response->serialize();
+    changed_response_bytes.back() ^= 1;
+    auto changed_response =
+        ScalarSignature::deserialize(changed_response_bytes);
+    expect_ok(ctx, changed_response, "changed scalar response parses");
+    if (!changed_response) return;
+    const auto expect_view_rejected =
+        [&](const CertificateNonceRecursiveResponseView& changed_view,
+            const char* message) {
+            const std::array changed_responses{
+                changed_view, recursive_responses[1]};
+            expect_error(
+                ctx,
+                purify::puresign_plusplus::
+                    certificate_nonce_recursive_manifest(
+                        accumulator->leaves(), certificate_context,
+                        changed_responses, secp.get()),
+                purify::ErrorCode::BindingMismatch, message);
+        };
+    expect_view_rejected(
+        CertificateNonceRecursiveResponseView(
+            first_inputs->authorization(), signing_context,
+            substitute_hosts, body, *response, descriptors),
+        "public certificate manifest rejects an unauthorized host");
+    expect_view_rejected(
+        CertificateNonceRecursiveResponseView(
+            first_inputs->authorization(), changed_context, hosts, body,
+            *response, descriptors),
+        "public certificate manifest rejects an unauthorized context");
+    expect_view_rejected(
+        CertificateNonceRecursiveResponseView(
+            first_inputs->authorization(), signing_context, hosts,
+            changed_body, *response, descriptors),
+        "public certificate manifest rejects an unauthorized body");
+    expect_view_rejected(
+        CertificateNonceRecursiveResponseView(
+            first_inputs->authorization(), signing_context, hosts, body,
+            *changed_response, descriptors),
+        "public certificate manifest rejects an unauthorized response");
+    expect_error(
+        ctx,
+        purify::puresign_plusplus::certificate_nonce_recursive_member_digest(
+            accumulator->leaves(), first_inputs->authorization(), 0,
+            substitute_host, descriptors.front(), signing_context,
+            secp.get()),
+        purify::ErrorCode::BindingMismatch,
+        "public member digest rejects an unauthorized host");
+    expect_error(
+        ctx,
+        purify::puresign_plusplus::certificate_nonce_recursive_member_digest(
+            first_inputs->authorization(), 0, relabeled_host,
+            leaves.front(), signing_context, secp.get()),
+        purify::ErrorCode::BindingMismatch,
+        "prepared member digest rejects an unauthorized BIP340 host key");
+    expect_error(
+        ctx,
+        purify::puresign_plusplus::certificate_nonce_recursive_step_digest(
+            first_inputs->authorization(), signing_context, changed_body,
+            *response,
+            first_inputs->authorization().member_digests().front(),
+            secp.get()),
+        purify::ErrorCode::BindingMismatch,
+        "recursive step digest rejects an unauthorized body");
 
     auto qualified = qualified_manifest_fixture(
         *accumulator, secp.get());

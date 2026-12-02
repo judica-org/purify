@@ -37,3 +37,11 @@ zstd = { version = "=0.14.3", default-features = false, features = ["vendored"] 
 
 [dev-dependencies]
 num-bigint = { version = "=0.4.8", default-features = false }
+
+# The verifier FFI catches panics so that one failing call returns an error
+# instead of aborting the host process. That needs unwinding.
+[profile.release]
+panic = "unwind"
+
+[profile.dev]
+panic = "unwind"

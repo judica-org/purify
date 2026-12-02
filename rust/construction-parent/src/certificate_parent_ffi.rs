@@ -6,6 +6,7 @@
 //! complete `decide()` before exposing success.
 
 use core::ptr;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
 use crate::artifact_snapshot::PrivateArtifactSnapshot;
@@ -118,6 +119,18 @@ fn artifact_snapshot_status(error: &std::io::Error) -> PurifyCertificateParentSt
     }
 }
 
+/// Runs one entry point's body and reports a panic as `InternalError`.
+///
+/// A panic that unwinds out of an `extern "C"` function aborts the process, so
+/// one failing call would otherwise take down the host. Each entry point
+/// clears its output before anything that can panic, so a contained panic
+/// leaves the caller a failure status and no result.
+fn contain_panics(
+    body: impl FnOnce() -> PurifyCertificateParentStatus,
+) -> PurifyCertificateParentStatus {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or(PurifyCertificateParentStatus::InternalError)
+}
+
 /// Snapshots, opens, and authenticates the configured verifier artifact.
 ///
 /// `artifact_path` is an explicit UTF-8 path. The output is set to null before
@@ -125,6 +138,17 @@ fn artifact_snapshot_status(error: &std::io::Error) -> PurifyCertificateParentSt
 /// identity is compiled into the Rust verifier.
 #[no_mangle]
 pub(crate) unsafe extern "C" fn purify_certificate_parent_verifier_load(
+    artifact_path: *const u8,
+    artifact_path_length: usize,
+    verifier_output: *mut *mut PurifyCertificateParentVerifier,
+) -> PurifyCertificateParentStatus {
+    contain_panics(|| {
+        // SAFETY: forwards the caller's ABI obligations unchanged.
+        unsafe { load_inner(artifact_path, artifact_path_length, verifier_output) }
+    })
+}
+
+unsafe fn load_inner(
     artifact_path: *const u8,
     artifact_path_length: usize,
     verifier_output: *mut *mut PurifyCertificateParentVerifier,
@@ -240,18 +264,21 @@ pub(crate) unsafe extern "C" fn purify_certificate_parent_verify(
         Some(value) => value,
         None => return PurifyCertificateParentStatus::Malformed,
     };
-    unsafe {
-        verify_inner(
-            verifier,
-            certificate_context_digest,
-            total_responses,
-            total_steps,
-            final_manifest,
-            proof,
-            proof_length,
-            output,
-        )
-    }
+    contain_panics(|| {
+        // SAFETY: forwards the caller's ABI obligations unchanged.
+        unsafe {
+            verify_inner(
+                verifier,
+                certificate_context_digest,
+                total_responses,
+                total_steps,
+                final_manifest,
+                proof,
+                proof_length,
+                output,
+            )
+        }
+    })
 }
 
 /// Releases a verifier returned by the configured-artifact loader.
@@ -264,7 +291,9 @@ pub(crate) unsafe extern "C" fn purify_certificate_parent_verifier_destroy(
     }
     // SAFETY: the loader transfers exactly one Box allocation to its caller,
     // which must invoke this destructor at most once.
-    drop(unsafe { Box::from_raw(verifier) });
+    let verifier = unsafe { Box::from_raw(verifier) };
+    // A panic while dropping must not unwind into C++ either.
+    let _ = catch_unwind(AssertUnwindSafe(move || drop(verifier)));
 }
 
 #[cfg(test)]
@@ -272,6 +301,22 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    #[test]
+    fn a_contained_panic_is_an_internal_error() {
+        assert_eq!(
+            contain_panics(|| PurifyCertificateParentStatus::Ok),
+            PurifyCertificateParentStatus::Ok
+        );
+        assert_eq!(
+            contain_panics(|| PurifyCertificateParentStatus::ProofRejected),
+            PurifyCertificateParentStatus::ProofRejected
+        );
+        assert_eq!(
+            contain_panics(|| panic!("contained by the ABI boundary")),
+            PurifyCertificateParentStatus::InternalError
+        );
+    }
 
     #[test]
     fn loader_rejects_malformed_paths_and_clears_output() {

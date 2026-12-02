@@ -141,6 +141,46 @@ Status validate_recursive_member_frame(
     return {};
 }
 
+// The functions below read a host, context, body and response from their own
+// arguments beside an authorization. The roster was checked against the
+// inputs the authorization was created from, so anything else is refused
+// before it can become a recursive record. Equal topics mean equal contexts,
+// and equal challenges mean equal contexts and bodies: each is a tagged hash
+// of exactly those fields.
+Status check_authorized_member(
+    const CertificateNonceResponseAuthorization& authorization,
+    std::uint32_t member_ordinal, const PublicKey& host,
+    std::span<const unsigned char> topic)
+{
+    const auto authorized_hosts = authorization.ordered_hosts();
+    if (member_ordinal >= authorized_hosts.size() ||
+        authorized_hosts[member_ordinal].serialize() != host.serialize()) {
+        return unexpected_error(
+            ErrorCode::BindingMismatch,
+            "certificate_nonce_recursive:authorized_host");
+    }
+    if (!std::ranges::equal(authorization.topic(), topic)) {
+        return unexpected_error(
+            ErrorCode::BindingMismatch,
+            "certificate_nonce_recursive:authorized_context");
+    }
+    return {};
+}
+
+Status check_authorized_statement(
+    const CertificateNonceResponseAuthorization& authorization,
+    const FieldElement& challenge,
+    const accountable::ScalarSignature& response)
+{
+    if (challenge.to_bytes_be() != authorization.challenge() ||
+        response.serialize() != authorization.response_scalar()) {
+        return unexpected_error(
+            ErrorCode::BindingMismatch,
+            "certificate_nonce_recursive:authorized_statement");
+    }
+    return {};
+}
+
 Status validate_recursive_public_response(
     const CertificateNonceRecursiveResponseView& response)
 {
@@ -170,6 +210,9 @@ recursive_member_digest_from_derived_constants(
     const CertificateNonceLeafParentConstants& constants,
     const bppp::accumulation::Digest& leaf_binding)
 {
+    PURIFY_RETURN_IF_ERROR(
+        check_authorized_member(authorization, member_ordinal, host, topic),
+        "certificate_nonce_recursive:member_inputs");
     const auto& frame = authorization.frame();
     const auto member_digests = authorization.member_digests();
     const auto host_bytes = host.serialize();
@@ -204,6 +247,11 @@ recursive_member_digest_from_public_descriptor(
     const TopicProofCache& cache,
     purify_secp_context* secp_context)
 {
+    // Checked again when the record is hashed; checking first skips the
+    // constant derivation for inputs that will be refused.
+    PURIFY_RETURN_IF_ERROR(
+        check_authorized_member(authorization, member_ordinal, host, topic),
+        "certificate_nonce_recursive:public_member_inputs");
     PURIFY_ASSIGN_OR_RETURN(
         const auto constants,
         leaf_accumulator.derive_parent_constants_from_public_data(
@@ -234,6 +282,24 @@ recursive_response_step_digests_from_validated(
     PURIFY_ASSIGN_OR_RETURN(
         const auto cache, TopicProofCache::build(topic),
         "certificate_nonce_recursive:public_response_cache");
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto challenge,
+        accountable::signature_challenge(
+            response.context(), response.canonical_body(), secp_context),
+        "certificate_nonce_recursive:public_response_challenge");
+    PURIFY_RETURN_IF_ERROR(
+        check_authorized_statement(
+            response.authorization(), challenge, response.response()),
+        "certificate_nonce_recursive:public_response_statement");
+    for (std::size_t member_index = 0;
+         member_index < hosts.size(); ++member_index) {
+        PURIFY_RETURN_IF_ERROR(
+            check_authorized_member(
+                response.authorization(),
+                static_cast<std::uint32_t>(member_index),
+                hosts[member_index], topic),
+            "certificate_nonce_recursive:public_response_member");
+    }
 
     std::set<bppp::accumulation::Digest> unique_leaf_bindings;
     for (std::size_t member_index = 0;
@@ -719,9 +785,20 @@ CertificateNonceResponseAuthorization::create(
         member_digests.push_back(
             kMemberAuthorizationHash.digest(member_bytes));
     }
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto topic,
+        accountable::nonce_evaluation_input(context, secp_context),
+        "certificate_nonce_authorization:topic");
+    PURIFY_ASSIGN_OR_RETURN(
+        const auto challenge,
+        accountable::signature_challenge(
+            context, canonical_body, secp_context),
+        "certificate_nonce_authorization:challenge");
     return CertificateNonceResponseAuthorization(
         std::move(frame), common_digest, response_digest,
-        response_binding, std::move(member_digests));
+        response_binding, std::move(member_digests), topic,
+        challenge.to_bytes_be(), response.serialize(),
+        std::vector<PublicKey>(ordered_hosts.begin(), ordered_hosts.end()));
 }
 
 Result<bppp::accumulation::Digest>
@@ -806,6 +883,9 @@ certificate_nonce_recursive_step_digest(
         accountable::signature_challenge(
             context, canonical_body, secp_context),
         "certificate_nonce_recursive:step_challenge");
+    PURIFY_RETURN_IF_ERROR(
+        check_authorized_statement(authorization, challenge, response),
+        "certificate_nonce_recursive:step_inputs");
     const auto response_scalar = response.serialize();
     const auto challenge_scalar = challenge.to_bytes_be();
 

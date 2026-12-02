@@ -119,7 +119,7 @@ Result<BoundRosterFixture> make_roster(
 
 void expect_rejected(TestContext& ctx, Result<bool> result,
                      const char* message) {
-    ctx.expect(!result || !*result, message);
+    ctx.expect(!result.has_value() || !*result, message);
 }
 
 void test_anchor_punishment_key(TestContext& ctx) {
@@ -339,7 +339,7 @@ void test_anchor_escrow(TestContext& ctx) {
         fixture->roster, anchor->public_key, punishment_key, context,
         *record, secp.get());
     const auto verified = std::chrono::steady_clock::now();
-    ctx.expect(accepted && *accepted,
+    ctx.expect(accepted.has_value() && *accepted,
                "exact recovery-bound escrow statement verifies");
     expect_error(
         ctx,
@@ -793,7 +793,7 @@ void test_anchor_escrow(TestContext& ctx) {
     accepted = purify::accountable::verify_anchor_escrow(
         fixture->roster, anchor->public_key, punishment_key, context,
         *changed_aux_record, secp.get());
-    ctx.expect(accepted && *accepted,
+    ctx.expect(accepted.has_value() && *accepted,
                "changed-auxiliary escrow still verifies");
 
     auto changed_context_record =
@@ -813,7 +813,7 @@ void test_anchor_escrow(TestContext& ctx) {
     accepted = purify::accountable::verify_anchor_escrow(
         fixture->roster, anchor->public_key, punishment_key,
         changed_context, *changed_context_record, secp.get());
-    ctx.expect(accepted && *accepted,
+    ctx.expect(accepted.has_value() && *accepted,
                "changed-context escrow verifies for its own statement");
 
     auto production_record = purify::accountable::create_anchor_escrow(
@@ -825,7 +825,7 @@ void test_anchor_escrow(TestContext& ctx) {
     accepted = purify::accountable::verify_anchor_escrow(
         fixture->roster, anchor->public_key, punishment_key, context,
         *production_record, secp.get());
-    ctx.expect(accepted && *accepted,
+    ctx.expect(accepted.has_value() && *accepted,
                "production-randomized escrow verifies");
 
     auto maximum_packed = purify::key_space_size();
